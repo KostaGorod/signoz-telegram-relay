@@ -1,0 +1,9 @@
+/signoz-telegram-relay
+/relay
+/bin/
+/tls/
+.env*
+*.pem
+*.crt
+*.key
+*.test
