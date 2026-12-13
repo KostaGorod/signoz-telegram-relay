@@ -1,0 +1,52 @@
+name: Publish ARM64 image
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/kostagorod/signoz-telegram-relay
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test and build
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          go test -race ./...
+          go vet ./...
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:$GITHUB_SHA" .
+      - name: Check HTTPS and authentication
+        run: |
+          set -euo pipefail
+          mkdir tls
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 -out tls/tls.crt -keyout tls/tls.key
+          sudo chown 65532:65532 tls/tls.key
+          docker run -d --name check --read-only --cap-drop ALL --memory 48m \
+            -p 127.0.0.1:8443:8443 -v "$PWD/tls:/tls:ro" -e WEBHOOK_TOKEN="$(openssl rand -hex 32)" \
+            -e TELEGRAM_BOT_TOKEN=1:fixture -e TELEGRAM_CHAT_ID=-1 -e ALERT_NAMES=Example "$IMAGE:$GITHUB_SHA"
+          trap 'docker rm -f check' EXIT
+          curl -fsS --retry 5 --retry-all-errors --cacert tls/tls.crt https://127.0.0.1:8443/healthz | jq -e '.queued == 0'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --cacert tls/tls.crt -X POST https://127.0.0.1:8443/signoz)" = 401
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+      - name: Publish tested image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
