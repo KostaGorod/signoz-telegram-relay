@@ -71,7 +71,7 @@ func TestDelivery(t *testing.T) {
 		}
 		select {
 		case msg := <-out:
-			if msg != tc.want {
+			if !strings.HasPrefix(msg, tc.want+"\nDEMO") || !strings.Contains(msg, " UTC") || strings.Contains(msg, "hidden") || strings.Contains(msg, "private") {
 				t.Error("unexpected message")
 			}
 		case <-time.After(3 * time.Second):
@@ -137,5 +137,19 @@ func TestRetryPolicy(t *testing.T) {
 		if ok || delay != tc.delay {
 			t.Fatal("incorrect retry decision")
 		}
+	}
+}
+
+func TestGuidance(t *testing.T) {
+	t.Setenv("ALERT_RUNBOOK", "https://ops.example/runbook")
+	t.Setenv("ALERT_GUIDANCE", `{"High latency":{"severity":"warning","action":"Check queues."}}`)
+	r := fixture(t)
+	msg, ok := r.message([]byte(group(firing)))
+	if !ok || !strings.Contains(msg, "DEMO WARNING") || !strings.Contains(msg, "Check queues.\nhttps://ops.example/runbook") {
+		t.Fatal(msg)
+	}
+	msg, _ = r.message([]byte(group(strings.Replace(firing, "High latency", "[No data] High latency", 1))))
+	if !strings.Contains(msg, "health is unknown") || strings.Contains(msg, "Check queues.") {
+		t.Fatal(msg)
 	}
 }

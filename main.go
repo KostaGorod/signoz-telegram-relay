@@ -20,7 +20,14 @@ import (
 	"time"
 )
 
+type guidance struct {
+	Severity string
+	Action   string
+}
+
 type relay struct {
+	runbook                                       string
+	instructions                                  map[string]guidance
 	auth                                          [sha256.Size]byte
 	bot, chat, api, channel, environment, service string
 	rules                                         map[string]bool
@@ -32,7 +39,8 @@ type relay struct {
 func fromEnv() (*relay, error) {
 	token := os.Getenv("WEBHOOK_TOKEN")
 	r := &relay{
-		auth: sha256.Sum256([]byte(token)), bot: os.Getenv("TELEGRAM_BOT_TOKEN"), chat: os.Getenv("TELEGRAM_CHAT_ID"),
+		runbook: os.Getenv("ALERT_RUNBOOK"),
+		auth:    sha256.Sum256([]byte(token)), bot: os.Getenv("TELEGRAM_BOT_TOKEN"), chat: os.Getenv("TELEGRAM_CHAT_ID"),
 		api: "https://api.telegram.org", channel: os.Getenv("CHANNEL_NAME"),
 		environment: os.Getenv("ALERT_ENVIRONMENT"), service: os.Getenv("ALERT_SERVICE"),
 		rules: make(map[string]bool), queue: make(chan string, 64),
@@ -60,10 +68,23 @@ func fromEnv() (*relay, error) {
 	if len(r.rules) == 0 {
 		return nil, errors.New("missing ALERT_NAMES")
 	}
+	if r.runbook != "" && (!strings.HasPrefix(r.runbook, "https://") || len(r.runbook) > 512 || strings.ContainsAny(r.runbook, " \r\n")) {
+		return nil, errors.New("invalid ALERT_RUNBOOK")
+	}
+	if raw := os.Getenv("ALERT_GUIDANCE"); raw != "" {
+		if json.Unmarshal([]byte(raw), &r.instructions) != nil {
+			return nil, errors.New("invalid ALERT_GUIDANCE")
+		}
+		for name, item := range r.instructions {
+			if !r.rules[name] || len(item.Action) > 512 || item.Action == "" || (item.Severity != "warning" && item.Severity != "critical") {
+				return nil, errors.New("invalid rule guidance")
+			}
+		}
+	}
 	return r, nil
 }
 
-// Only approved titles and counts leave the relay. Ignore annotations, links and extra labels.
+// Use local guidance only. Ignore webhook annotations, links and extra labels.
 func (r *relay) message(body []byte) (string, bool) {
 	var p struct {
 		Alerts []struct {
@@ -103,7 +124,23 @@ func (r *relay) message(body []byte) (string, bool) {
 	if firing > 0 {
 		state = "FIRING"
 	}
-	return fmt.Sprintf("SigNoz %s\n%s\nFiring %d · Resolved %d", state, title, firing, len(p.Alerts)-firing), true
+	rule := r.instructions[strings.TrimPrefix(name, "[No data] ")]
+	action := rule.Action
+	switch {
+	case test:
+		action = "Notification delivery test. No service incident."
+	case firing == 0:
+		action = "All alerts in this group have cleared."
+	case strings.HasPrefix(name, "[No data] "):
+		action = "Check telemetry ingestion and scrape targets. Service health is unknown."
+	case action == "":
+		action = "Inspect the rule and recent samples in SigNoz."
+	}
+	if !test && firing > 0 && r.runbook != "" {
+		action += "\n" + r.runbook
+	}
+	heading := strings.TrimSpace(strings.ToUpper(r.environment + " " + rule.Severity))
+	return fmt.Sprintf("SigNoz %s\n%s\nFiring %d · Resolved %d\n%s · %s\n%s", state, title, firing, len(p.Alerts)-firing, heading, time.Now().UTC().Format("2006-01-02 15:04 UTC"), action), true
 }
 
 func (r *relay) handler() http.Handler {

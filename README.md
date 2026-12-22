@@ -3,13 +3,16 @@
 A small HTTPS service that forwards grouped SigNoz webhooks to one Telegram chat.
 It uses the Go standard library, a single delivery worker and an in-memory queue.
 
-Each notification contains an approved alert name and counts. The relay leaves
-annotations, links and other labels out of Telegram messages.
+Each notification includes the approved alert name, group counts, configured
+environment and UTC time. Local guidance supplies severity and next steps.
+The relay ignores incoming annotations, links and extra labels.
 
 ```text
 SigNoz FIRING
 High latency
 Firing 2 · Resolved 1
+STAGING WARNING · 2026-12-22 13:18 UTC
+Check queues.
 ```
 
 ## Compile
@@ -43,6 +46,8 @@ service manager or secret store.
 | `TELEGRAM_CHAT_ID` | Required. Signed numeric chat ID or public channel username such as `@example_channel`. |
 | `ALERT_NAMES` | Required. Exact alert names, one per line, up to 256 bytes each. |
 | `CHANNEL_NAME` | Optional. Enables the SigNoz channel test named `Test Alert (<channel name>)`. |
+| `ALERT_GUIDANCE` | Optional JSON keyed by approved name, e.g. `{"High latency":{"severity":"warning","action":"Check queues."}}`. Use warning or critical and up to 512 bytes of action text. |
+| `ALERT_RUNBOOK` | Optional fixed HTTPS link for firing groups. |
 | `ALERT_SERVICE` | Optional. Require the same `service` label on every regular alert. |
 | `ALERT_ENVIRONMENT` | Optional. Require the same `environment` label on every regular alert. |
 
